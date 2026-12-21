@@ -1,3 +1,4 @@
+const dns = require("dns");
 const mongoose = require("mongoose");
 const env = require("./env");
 
@@ -6,7 +7,7 @@ let cachedConnection = null;
 
 /**
  * Connects to MongoDB Atlas using Mongoose and caches the active connection promise.
- * Throws a clear error if MONGODB_URI is missing so misconfigurations fail loudly.
+ * Falls back to public DNS resolvers (1.1.1.1, 8.8.8.8) if local Node c-ares SRV lookup fails.
  */
 async function connectDB() {
   if (mongoose.connection.readyState === 1) {
@@ -18,14 +19,22 @@ async function connectDB() {
   }
 
   if (!cachedConnection) {
+    const options = {
+      serverSelectionTimeoutMS: 10000,
+      maxPoolSize: 10,
+    };
+
     cachedConnection = mongoose
-      .connect(env.mongoUri, {
-        serverSelectionTimeoutMS: 10000,
-        maxPoolSize: 10,
+      .connect(env.mongoUri, options)
+      .catch(async (error) => {
+        // Node.js on Windows sometimes refuses SRV queries via local c-ares DNS
+        if (error?.syscall === "querySrv" && error?.code === "ECONNREFUSED") {
+          dns.setServers(["1.1.1.1", "8.8.8.8"]);
+          return mongoose.connect(env.mongoUri, options);
+        }
+        throw error;
       })
-      .then((conn) => {
-        return conn.connection;
-      })
+      .then((conn) => conn.connection)
       .catch((error) => {
         cachedConnection = null;
         throw error;
