@@ -23,7 +23,9 @@ app.use(
       if (env.clientUrls.includes(normalizedOrigin) || env.nodeEnv === "development") {
         return callback(null, true);
       }
-      return callback(new Error("CORS policy: origin not allowed."));
+      const corsError = new Error(`CORS policy: origin ${origin} is not allowed.`);
+      corsError.statusCode = 403;
+      return callback(corsError);
     },
     credentials: true,
     methods: ["GET", "POST", "PUT", "PATCH", "DELETE", "OPTIONS"],

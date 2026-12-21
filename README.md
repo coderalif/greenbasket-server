@@ -4,7 +4,8 @@
 Backend REST API for GreenBasket, powering role-based authentication (Customer, Store Manager, Admin), store-isolated inventory and order management, MongoDB aggregation analytics, SSLCommerz Sandbox payment processing with callbacks, and a Google Gemini AI Grocery Shopping Assistant.
 
 ## Live API URL
-- **Deployed Server:** `https://your-deployed-server-url.vercel.app` *(Update after Vercel deployment)*
+- **Deployed Server:** https://greenbasket-server-1.vercel.app
+- **Live Client:** https://greenbasket-client-1.vercel.app
 
 ## Key Features
 - **Custom JWT & Google Auth:** `bcryptjs` password hashing, JWT issuance/verification (`verifyToken`, `requireRole`), Firebase ID token verification using Google RS256 public certificates, and automatic store provisioning for Store Managers.
