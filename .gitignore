@@ -1,0 +1,7 @@
+# Dependencies and runtime files
+node_modules/
+.env
+.env.local
+.vercel
+npm-debug.log*
+.DS_Store
