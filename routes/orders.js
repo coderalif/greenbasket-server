@@ -251,8 +251,12 @@ router.post("/checkout", verifyToken, async (req, res) => {
 
   try {
     const sslResponse = await axios.post(`${sslBaseUrl}/gwprocess/v4/api.php`, payload.toString(), {
-      headers: { "Content-Type": "application/x-www-form-urlencoded" },
-      timeout: 15000,
+      headers: {
+        "Content-Type": "application/x-www-form-urlencoded",
+        Accept: "application/json",
+        "User-Agent": "GreenBasket/1.0",
+      },
+      timeout: 9000,
     });
 
     if (sslResponse.data?.status === "SUCCESS" && sslResponse.data?.GatewayPageURL) {
@@ -276,9 +280,13 @@ router.post("/checkout", verifyToken, async (req, res) => {
     await Order.deleteMany({ _id: { $in: createdOrders.map((o) => o._id) } });
     await Transaction.deleteOne({ _id: transaction._id });
 
+    const reason = error?.response?.status
+      ? `Gateway HTTP ${error.response.status}`
+      : error?.code || error?.message || "Connection error";
+
     return res.status(502).json({
       success: false,
-      message: "Unable to reach SSLCommerz gateway right now. Please try again.",
+      message: `Unable to reach SSLCommerz gateway (${reason}). Please try again or use Cash on Delivery.`,
     });
   }
 });
