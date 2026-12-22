@@ -36,6 +36,8 @@ async function getBetterAuth() {
     };
   }
 
+  const primaryClientUrl = env.clientUrls[0] || "http://localhost:5173";
+
   cachedAuth = betterAuth({
     database: mongodbAdapter(db, {
       client: mongoClient,
@@ -47,6 +49,9 @@ async function getBetterAuth() {
     trustedOrigins: Array.from(
       new Set([...env.clientUrls, env.serverUrl, "http://localhost:5173"])
     ),
+    onAPIError: {
+      errorURL: `${primaryClientUrl}/login`,
+    },
     emailAndPassword: {
       enabled: true,
     },
