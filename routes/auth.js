@@ -117,7 +117,9 @@ router.post("/login", async (req, res) => {
   if (!user.password) {
     return res.status(400).json({
       success: false,
-      message: "This account was created with Google. Please click 'Continue with Google' below to sign in.",
+      code: "GOOGLE_ACCOUNT_ONLY",
+      message:
+        "This account was created with Google. Please click 'Continue with Google' below to sign in.",
     });
   }
 
@@ -428,6 +430,31 @@ router.patch("/profile", verifyToken, async (req, res) => {
     success: true,
     message: "Profile updated successfully.",
     user: sanitizeUser(req.user, storeDoc),
+  });
+});
+
+/**
+ * PATCH /api/auth/password
+ * Allows authenticated users (including Google OAuth accounts) to set or update a password
+ * so they can also log in using email and password.
+ */
+router.patch("/password", verifyToken, async (req, res) => {
+  const { newPassword } = req.body;
+
+  if (!isValidPassword(newPassword)) {
+    return res.status(400).json({
+      success: false,
+      message:
+        "Password must be at least 6 characters and include both uppercase and lowercase letters.",
+    });
+  }
+
+  req.user.password = await bcrypt.hash(newPassword, 10);
+  await req.user.save();
+
+  return res.status(200).json({
+    success: true,
+    message: "Password saved. You can now sign in with email and password as well.",
   });
 });
 
