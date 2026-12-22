@@ -2,6 +2,7 @@ const express = require("express");
 const axios = require("axios");
 const mongoose = require("mongoose");
 const crypto = require("crypto");
+const Stripe = require("stripe");
 const Product = require("../models/Product");
 const Order = require("../models/Order");
 const Transaction = require("../models/Transaction");
@@ -72,10 +73,17 @@ router.post("/checkout", verifyToken, async (req, res) => {
     });
   }
 
-  if (!["cod", "sslcommerz"].includes(paymentMethod)) {
+  if (!["cod", "stripe", "sslcommerz"].includes(paymentMethod)) {
     return res.status(400).json({
       success: false,
-      message: "Please select a valid payment method (Cash on Delivery or SSLCommerz).",
+      message: "Please select a valid payment method (Stripe, SSLCommerz, or Cash on Delivery).",
+    });
+  }
+
+  if (paymentMethod === "stripe" && !env.stripeSecretKey) {
+    return res.status(503).json({
+      success: false,
+      message: "Stripe secret key is not configured on the server.",
     });
   }
 
@@ -216,6 +224,68 @@ router.post("/checkout", verifyToken, async (req, res) => {
     });
   }
 
+  // Initialize Stripe Checkout Session (works globally across Vercel and localhost)
+  if (paymentMethod === "stripe") {
+    try {
+      const stripe = new Stripe(env.stripeSecretKey);
+      const lineItems = createdOrders.flatMap((order) => {
+        const itemEntries = order.items.map((item) => ({
+          price_data: {
+            currency: "bdt",
+            product_data: {
+              name: `${item.name} (${item.unit})`,
+              images: item.image?.startsWith("http") ? [item.image] : undefined,
+            },
+            unit_amount: Math.round(item.effectivePrice * 100),
+          },
+          quantity: item.quantity,
+        }));
+
+        if (order.deliveryCharge > 0) {
+          itemEntries.push({
+            price_data: {
+              currency: "bdt",
+              product_data: { name: "GreenBasket Home Delivery Fee" },
+              unit_amount: Math.round(order.deliveryCharge * 100),
+            },
+            quantity: 1,
+          });
+        }
+
+        return itemEntries;
+      });
+
+      const session = await stripe.checkout.sessions.create({
+        mode: "payment",
+        customer_email: req.user.email,
+        line_items: lineItems,
+        metadata: {
+          transactionId,
+          customerId: String(req.user._id),
+        },
+        success_url: `${env.serverUrl}/api/orders/stripe/success?session_id={CHECKOUT_SESSION_ID}&tranId=${encodeURIComponent(
+          transactionId
+        )}`,
+        cancel_url: `${env.serverUrl}/api/orders/payment/cancel/${encodeURIComponent(transactionId)}`,
+      });
+
+      return res.status(200).json({
+        success: true,
+        paymentMethod: "stripe",
+        transactionId,
+        GatewayPageURL: session.url,
+      });
+    } catch (error) {
+      await Order.deleteMany({ _id: { $in: createdOrders.map((o) => o._id) } });
+      await Transaction.deleteOne({ _id: transaction._id });
+
+      return res.status(502).json({
+        success: false,
+        message: error?.message || "Unable to initialize Stripe payment session.",
+      });
+    }
+  }
+
   // Initialize SSLCommerz payment session
   const sslBaseUrl = env.sslcommerzIsLive
     ? "https://securepay.sslcommerz.com"
@@ -291,6 +361,67 @@ router.post("/checkout", verifyToken, async (req, res) => {
   }
 });
 
+// Marks a transaction and its linked orders as Paid idempotently while deducting stock once
+async function markTransactionPaid(transaction, gatewayData = {}) {
+  if (transaction.paymentStatus !== "Paid") {
+    const orders = await Order.find({ transactionId: transaction.transactionId });
+    await deductOrderStock(orders);
+
+    transaction.paymentStatus = "Paid";
+    transaction.paidAt = new Date();
+    transaction.gatewayData = gatewayData;
+    await transaction.save();
+
+    await Order.updateMany(
+      { transactionId: transaction.transactionId },
+      { $set: { paymentStatus: "Paid", orderStatus: "Confirmed" } }
+    );
+  }
+}
+
+// Verifies Stripe Checkout Session completion and settles the transaction before redirecting
+router.get("/stripe/success", async (req, res) => {
+  const { session_id: sessionId, tranId } = req.query;
+  const clientUrl = getPrimaryClientUrl();
+
+  if (!sessionId || !tranId || !env.stripeSecretKey) {
+    return res.redirect(
+      303,
+      `${clientUrl}/payment/fail?tranId=${encodeURIComponent(tranId || "")}`
+    );
+  }
+
+  try {
+    const stripe = new Stripe(env.stripeSecretKey);
+    const session = await stripe.checkout.sessions.retrieve(String(sessionId));
+    const transaction = await Transaction.findOne({ transactionId: String(tranId) });
+
+    if (!transaction || session.payment_status !== "paid") {
+      return res.redirect(
+        303,
+        `${clientUrl}/payment/fail?tranId=${encodeURIComponent(String(tranId))}`
+      );
+    }
+
+    await markTransactionPaid(transaction, {
+      gateway: "stripe",
+      sessionId: session.id,
+      paymentIntent: session.payment_intent,
+      amountTotal: session.amount_total,
+    });
+
+    return res.redirect(
+      303,
+      `${clientUrl}/payment/success?tranId=${encodeURIComponent(String(tranId))}`
+    );
+  } catch (_error) {
+    return res.redirect(
+      303,
+      `${clientUrl}/payment/fail?tranId=${encodeURIComponent(String(tranId))}`
+    );
+  }
+});
+
 // Shared handler for SSLCommerz success callback (supports both POST from gateway and GET fallback)
 async function handlePaymentSuccess(req, res) {
   const { tranId } = req.params;
@@ -327,21 +458,7 @@ async function handlePaymentSuccess(req, res) {
     }
   }
 
-  // Deduct stock idempotently only on the first transition to Paid
-  if (transaction.paymentStatus !== "Paid") {
-    const orders = await Order.find({ transactionId: tranId });
-    await deductOrderStock(orders);
-
-    transaction.paymentStatus = "Paid";
-    transaction.paidAt = new Date();
-    transaction.gatewayData = req.body || req.query || {};
-    await transaction.save();
-
-    await Order.updateMany(
-      { transactionId: tranId },
-      { $set: { paymentStatus: "Paid", orderStatus: "Confirmed" } }
-    );
-  }
+  await markTransactionPaid(transaction, req.body || req.query || {});
 
   return res.redirect(303, `${clientUrl}/payment/success?tranId=${encodeURIComponent(tranId)}`);
 }

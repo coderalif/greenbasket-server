@@ -31,7 +31,7 @@ const transactionSchema = new mongoose.Schema(
     currency: { type: String, default: "BDT" },
     paymentMethod: {
       type: String,
-      enum: ["sslcommerz", "cod"],
+      enum: ["stripe", "sslcommerz", "cod"],
       required: true,
     },
     paymentStatus: {

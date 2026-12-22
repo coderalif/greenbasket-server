@@ -76,7 +76,7 @@ const orderSchema = new mongoose.Schema(
     },
     paymentMethod: {
       type: String,
-      enum: ["sslcommerz", "cod"],
+      enum: ["stripe", "sslcommerz", "cod"],
       required: true,
     },
     paymentStatus: {

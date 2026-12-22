@@ -19,8 +19,10 @@ Backend REST API for GreenBasket, powering role-based authentication (Customer, 
 - `mongoose` — MongoDB ODM, schemas, and aggregation pipelines
 - `cors` — Origin-controlled cross-origin resource sharing
 - `dotenv` — Environment variable loading
+- `better-auth` & `mongodb` — BetterAuth Google OAuth 2.0 & MongoDB adapter
+- `stripe` — Stripe Checkout online payment gateway
 - `bcryptjs` — Password hashing and verification
-- `jsonwebtoken` — Custom JWT signing and Firebase RS256 verification
+- `jsonwebtoken` — Custom JWT signing and verification
 - `axios` — SSLCommerz payment initialization/validation and cert fetching
 - `@google/genai` — Official Google Gemini API SDK
 - `nodemon` *(devDependency)* — Auto-reloading during local development
@@ -28,10 +30,11 @@ Backend REST API for GreenBasket, powering role-based authentication (Customer, 
 ## Environment Variables
 Copy `.env.example` to `.env` and configure:
 - `MONGODB_URI`
-- `JWT_SECRET`
+- `JWT_SECRET` & `BETTER_AUTH_SECRET`
+- `GOOGLE_CLIENT_ID` & `GOOGLE_CLIENT_SECRET`
 - `CLIENT_URL` & `SERVER_URL`
-- `FIREBASE_PROJECT_ID`
-- `SSLCOMMERZ_STORE_ID` & `SSLCOMMERZ_STORE_PASSWD`
+- `STRIPE_SECRET_KEY`
+- `SSLCOMMERZ_STORE_ID` & `SSLCOMMERZ_STORE_PASSWD` (optional)
 - `GEMINI_API_KEY`
 
 ## Local Setup & Seeding

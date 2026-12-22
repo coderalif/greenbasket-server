@@ -2,6 +2,7 @@ const express = require("express");
 const cors = require("cors");
 const env = require("./config/env");
 const connectDB = require("./config/db");
+const { handleBetterAuthRequest } = require("./config/betterAuth");
 const { notFoundHandler, errorHandler } = require("./middleware/errorHandler");
 
 const authRoutes = require("./routes/auth");
@@ -32,6 +33,24 @@ app.use(
     allowedHeaders: ["Content-Type", "Authorization"],
   })
 );
+
+// Mount BetterAuth protocol routes before express.json() so raw request streams remain intact
+const BETTER_AUTH_PREFIXES = [
+  "/api/auth/sign-in",
+  "/api/auth/callback",
+  "/api/auth/get-session",
+  "/api/auth/sign-out",
+  "/api/auth/sign-up",
+  "/api/auth/ok",
+  "/api/auth/error",
+];
+
+app.use((req, res, next) => {
+  if (BETTER_AUTH_PREFIXES.some((prefix) => req.path.startsWith(prefix))) {
+    return handleBetterAuthRequest(req, res).catch(next);
+  }
+  return next();
+});
 
 // Parse JSON payloads and URL-encoded gateway callback forms (SSLCommerz sends form-urlencoded POSTs)
 app.use(express.json({ limit: "2mb" }));

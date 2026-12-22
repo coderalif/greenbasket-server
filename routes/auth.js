@@ -3,6 +3,11 @@ const bcrypt = require("bcryptjs");
 const User = require("../models/User");
 const Store = require("../models/Store");
 const Product = require("../models/Product");
+const env = require("../config/env");
+const {
+  getBetterAuth,
+  getBetterAuthSessionFromRequest,
+} = require("../config/betterAuth");
 const { verifyToken } = require("../middleware/auth");
 const { signToken, sanitizeUser } = require("../utils/jwt");
 const { verifyFirebaseIdToken } = require("../utils/firebaseVerify");
@@ -135,6 +140,165 @@ router.post("/login", async (req, res) => {
   });
 });
 
+// Shared helper that finds or registers a Google OAuth user and provisions a store for managers
+async function upsertGoogleAccount({ email, name, picture, role }) {
+  const normalizedEmail = email.toLowerCase();
+  let user = await User.findOne({ email: normalizedEmail });
+  let storeDoc = null;
+
+  if (!user) {
+    const safeRole = role === "store_manager" ? "store_manager" : "customer";
+    user = await User.create({
+      name: name || normalizedEmail.split("@")[0],
+      email: normalizedEmail,
+      photoURL:
+        picture ||
+        "https://images.unsplash.com/photo-1535713875002-d1d0cf377fde?w=240&q=80",
+      role: safeRole,
+      authProvider: "google",
+    });
+
+    if (safeRole === "store_manager") {
+      const storeName = `${user.name}'s Fresh Market`;
+      storeDoc = await Store.create({
+        name: storeName,
+        slug: createStoreSlug(storeName),
+        managerId: user._id,
+      });
+      user.storeId = storeDoc._id;
+      await user.save();
+    }
+  } else {
+    storeDoc = user.storeId ? await Store.findById(user.storeId) : null;
+  }
+
+  return { user, storeDoc };
+}
+
+/**
+ * GET /api/auth/google/start
+ * Starts Google OAuth via BetterAuth as a first-party navigation so state cookies
+ * work reliably across separate client/server Vercel domains.
+ */
+router.get("/google/start", async (req, res) => {
+  const primaryClientUrl = env.clientUrls[0] || "http://localhost:5173";
+  const safeRole = req.query.role === "store_manager" ? "store_manager" : "customer";
+  const rawRedirect = typeof req.query.redirect === "string" ? req.query.redirect : "";
+  const safeRedirect = rawRedirect.startsWith("/") && !rawRedirect.startsWith("//") ? rawRedirect : "";
+
+  if (!env.googleClientId || !env.googleClientSecret) {
+    return res.redirect(
+      302,
+      `${primaryClientUrl}/login?error=${encodeURIComponent(
+        "Google OAuth credentials are not configured on the server."
+      )}`
+    );
+  }
+
+  try {
+    const auth = await getBetterAuth();
+    const callbackURL = `${env.serverUrl}/api/auth/google/complete?role=${encodeURIComponent(
+      safeRole
+    )}&redirect=${encodeURIComponent(safeRedirect)}`;
+
+    const baResponse = await auth.handler(
+      new Request(`${env.serverUrl}/api/auth/sign-in/social`, {
+        method: "POST",
+        headers: {
+          "content-type": "application/json",
+          origin: env.serverUrl,
+        },
+        body: JSON.stringify({
+          provider: "google",
+          callbackURL,
+        }),
+      })
+    );
+
+    const setCookies =
+      typeof baResponse.headers.getSetCookie === "function"
+        ? baResponse.headers.getSetCookie()
+        : [];
+    if (setCookies.length > 0) {
+      res.setHeader("set-cookie", setCookies);
+    }
+
+    const payload = await baResponse.json();
+    if (!baResponse.ok || !payload?.url) {
+      return res.redirect(
+        302,
+        `${primaryClientUrl}/login?error=${encodeURIComponent(
+          payload?.message || "Unable to initiate BetterAuth Google login."
+        )}`
+      );
+    }
+
+    return res.redirect(302, payload.url);
+  } catch (error) {
+    return res.redirect(
+      302,
+      `${primaryClientUrl}/login?error=${encodeURIComponent(
+        error.message || "Google sign-in initialization failed."
+      )}`
+    );
+  }
+});
+
+/**
+ * GET /api/auth/google/complete
+ * Reads the verified BetterAuth session after Google OAuth callback, syncs the GreenBasket
+ * user/store record, and redirects back to the SPA with a signed session token in the URL hash.
+ */
+router.get("/google/complete", async (req, res) => {
+  const primaryClientUrl = env.clientUrls[0] || "http://localhost:5173";
+  const safeRole = req.query.role === "store_manager" ? "store_manager" : "customer";
+  const rawRedirect = typeof req.query.redirect === "string" ? req.query.redirect : "";
+  const safeRedirect = rawRedirect.startsWith("/") && !rawRedirect.startsWith("//") ? rawRedirect : "";
+
+  try {
+    const session = await getBetterAuthSessionFromRequest(req);
+    if (!session?.user?.email) {
+      return res.redirect(
+        302,
+        `${primaryClientUrl}/login?error=${encodeURIComponent(
+          "Google session verification failed. Please try again."
+        )}`
+      );
+    }
+
+    const { user } = await upsertGoogleAccount({
+      email: session.user.email,
+      name: session.user.name,
+      picture: session.user.image,
+      role: safeRole,
+    });
+
+    if (user.status === "inactive") {
+      return res.redirect(
+        302,
+        `${primaryClientUrl}/login?error=${encodeURIComponent(
+          "Your account has been deactivated. Contact support for assistance."
+        )}`
+      );
+    }
+
+    const token = signToken(user);
+    return res.redirect(
+      302,
+      `${primaryClientUrl}/auth/google-callback#token=${encodeURIComponent(
+        token
+      )}&redirect=${encodeURIComponent(safeRedirect)}`
+    );
+  } catch (error) {
+    return res.redirect(
+      302,
+      `${primaryClientUrl}/login?error=${encodeURIComponent(
+        error.message || "Google authentication failed."
+      )}`
+    );
+  }
+});
+
 /**
  * POST /api/auth/google
  * Verifies a Firebase Google Sign-In ID token and issues our Custom JWT session.
@@ -159,40 +323,18 @@ router.post("/google", async (req, res) => {
     });
   }
 
-  const normalizedEmail = verifiedPayload.email.toLowerCase();
-  let user = await User.findOne({ email: normalizedEmail });
-  let storeDoc = null;
+  const { user, storeDoc } = await upsertGoogleAccount({
+    email: verifiedPayload.email,
+    name: verifiedPayload.name,
+    picture: verifiedPayload.picture,
+    role,
+  });
 
-  if (!user) {
-    const safeRole = role === "store_manager" ? "store_manager" : "customer";
-    user = await User.create({
-      name: verifiedPayload.name || normalizedEmail.split("@")[0],
-      email: normalizedEmail,
-      photoURL:
-        verifiedPayload.picture ||
-        "https://images.unsplash.com/photo-1535713875002-d1d0cf377fde?w=240&q=80",
-      role: safeRole,
-      authProvider: "google",
+  if (user.status === "inactive") {
+    return res.status(403).json({
+      success: false,
+      message: "Your account has been deactivated. Contact support for assistance.",
     });
-
-    if (safeRole === "store_manager") {
-      const storeName = `${user.name}'s Fresh Market`;
-      storeDoc = await Store.create({
-        name: storeName,
-        slug: createStoreSlug(storeName),
-        managerId: user._id,
-      });
-      user.storeId = storeDoc._id;
-      await user.save();
-    }
-  } else {
-    if (user.status === "inactive") {
-      return res.status(403).json({
-        success: false,
-        message: "Your account has been deactivated. Contact support for assistance.",
-      });
-    }
-    storeDoc = user.storeId ? await Store.findById(user.storeId) : null;
   }
 
   const token = signToken(user);
