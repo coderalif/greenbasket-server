@@ -107,10 +107,17 @@ router.post("/login", async (req, res) => {
   const normalizedEmail = String(email).trim().toLowerCase();
   const user = await User.findOne({ email: normalizedEmail }).select("+password");
 
-  if (!user || !user.password) {
+  if (!user) {
     return res.status(401).json({
       success: false,
       message: "Invalid email or password.",
+    });
+  }
+
+  if (!user.password) {
+    return res.status(400).json({
+      success: false,
+      message: "This account was created with Google. Please click 'Continue with Google' below to sign in.",
     });
   }
 
